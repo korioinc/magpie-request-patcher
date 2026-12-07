@@ -1,13 +1,23 @@
 (() => {
   "use strict";
 
-  const DEFAULTS = { enabled: true, tier: "priority" };
+  const DEFAULTS = {
+    enabled: true,
+    tier: "priority",
+    cyberAccessEnabled: false,
+    cyberAccessProgram: "standard",
+  };
+  const VALID_TIERS = new Set(["priority", "ultrafast"]);
+  const VALID_CYBER_ACCESS_PROGRAMS = new Set(["standard", "daybreak_blue", "daybreak_red"]);
   const WRITE_INTERVAL_MS = 1000;
   const SLOW_OPERATION_MS = 10000;
   const controls = document.getElementById("controls");
   const enabledInput = document.getElementById("enabled");
   const tierInputs = [...document.querySelectorAll('input[name="tier"]')];
   const toggleLabel = document.getElementById("toggle-label");
+  const cyberAccessEnabledInput = document.getElementById("cyber-access-enabled");
+  const cyberAccessProgramInputs = [...document.querySelectorAll('input[name="cyberAccessProgram"]')];
+  const cyberToggleLabel = document.getElementById("cyber-toggle-label");
   const status = document.getElementById("save-status");
   const errorMessage = document.getElementById("error-message");
   const errorText = document.getElementById("error-text");
@@ -19,8 +29,14 @@
   const pendingRecovery = document.getElementById("pending-recovery");
   const pendingText = document.getElementById("pending-text");
   const reloadPending = document.getElementById("reload-pending");
-  const confirmedValue = document.getElementById("confirmed-value");
-  const confirmedDetail = document.getElementById("confirmed-detail");
+  const confirmedFallback = document.getElementById("confirmed-fallback");
+  const confirmedStatusValue = document.getElementById("confirmed-status-value");
+  const confirmedStatusDetail = document.getElementById("confirmed-status-detail");
+  const confirmedList = document.getElementById("confirmed-list");
+  const confirmedTierValue = document.getElementById("confirmed-tier-value");
+  const confirmedTierDetail = document.getElementById("confirmed-tier-detail");
+  const confirmedCyberValue = document.getElementById("confirmed-cyber-value");
+  const confirmedCyberDetail = document.getElementById("confirmed-cyber-detail");
 
   let bridge;
   let desired = { ...DEFAULTS };
@@ -52,27 +68,46 @@
     const options = isObject(raw) ? raw : {};
     const enabled = Object.hasOwn(options, "enabled") ? options.enabled : DEFAULTS.enabled;
     const tier = Object.hasOwn(options, "tier") ? options.tier : DEFAULTS.tier;
-    const validTier = tier === "priority" || tier === "ultrafast";
+    const cyberAccessEnabled = Object.hasOwn(options, "cyberAccessEnabled")
+      ? options.cyberAccessEnabled
+      : DEFAULTS.cyberAccessEnabled;
+    const cyberAccessProgram = Object.hasOwn(options, "cyberAccessProgram")
+      ? options.cyberAccessProgram
+      : DEFAULTS.cyberAccessProgram;
+    const validTier = VALID_TIERS.has(tier);
+    const validCyberAccessProgram = VALID_CYBER_ACCESS_PROGRAMS.has(cyberAccessProgram);
     const invalid = (raw != null && !isObject(raw))
       || typeof enabled !== "boolean"
-      || !validTier;
+      || !validTier
+      || typeof cyberAccessEnabled !== "boolean"
+      || !validCyberAccessProgram;
 
-    // Missing settings use the install defaults; malformed settings stay OFF.
     return {
       value: {
         enabled: !invalid && enabled,
         tier: validTier ? tier : DEFAULTS.tier,
+        cyberAccessEnabled: !invalid && cyberAccessEnabled,
+        cyberAccessProgram: validCyberAccessProgram ? cyberAccessProgram : DEFAULTS.cyberAccessProgram,
       },
       invalid,
     };
   }
 
   function sameSettings(left, right) {
-    return left.enabled === right.enabled && left.tier === right.tier;
+    return left.enabled === right.enabled
+      && left.tier === right.tier
+      && left.cyberAccessEnabled === right.cyberAccessEnabled
+      && left.cyberAccessProgram === right.cyberAccessProgram;
   }
 
   function tierName(tier) {
     return tier === "ultrafast" ? "Ultrafast" : "Fast";
+  }
+
+  function cyberAccessProgramName(program) {
+    if (program === "daybreak_blue") return "Daybreak Blue";
+    if (program === "daybreak_red") return "Daybreak Red";
+    return "Standard";
   }
 
   function render() {
@@ -80,6 +115,11 @@
     enabledInput.checked = desired.enabled;
     toggleLabel.textContent = desired.enabled ? "ON" : "OFF";
     for (const input of tierInputs) input.checked = input.value === desired.tier;
+    cyberAccessEnabledInput.checked = desired.cyberAccessEnabled;
+    cyberToggleLabel.textContent = desired.cyberAccessEnabled ? "ON" : "OFF";
+    for (const input of cyberAccessProgramInputs) {
+      input.checked = input.value === desired.cyberAccessProgram;
+    }
 
     if (loading) {
       status.textContent = "Loading…";
@@ -114,14 +154,27 @@
       : "Save pending. Reloading does not cancel it.";
 
     if (!confirmed) {
-      confirmedValue.textContent = loadError ? "Unavailable" : "Checking…";
-      confirmedDetail.textContent = "—";
-    } else if (!confirmed.enabled) {
-      confirmedValue.textContent = "OFF";
-      confirmedDetail.textContent = "No tier override";
+      confirmedFallback.hidden = false;
+      confirmedList.hidden = true;
+      confirmedStatusValue.textContent = loadError ? "Unavailable" : "Checking…";
+      confirmedStatusDetail.textContent = "—";
     } else {
-      confirmedValue.textContent = `ON · ${tierName(confirmed.tier)}`;
-      confirmedDetail.textContent = `service_tier: "${confirmed.tier}"`;
+      confirmedFallback.hidden = true;
+      confirmedList.hidden = false;
+      if (!confirmed.enabled) {
+        confirmedTierValue.textContent = "OFF";
+        confirmedTierDetail.textContent = "No tier override";
+      } else {
+        confirmedTierValue.textContent = `ON · ${tierName(confirmed.tier)}`;
+        confirmedTierDetail.textContent = `service_tier: "${confirmed.tier}"`;
+      }
+      if (!confirmed.cyberAccessEnabled) {
+        confirmedCyberValue.textContent = "OFF";
+        confirmedCyberDetail.textContent = "No access program override";
+      } else {
+        confirmedCyberValue.textContent = `ON · ${cyberAccessProgramName(confirmed.cyberAccessProgram)}`;
+        confirmedCyberDetail.textContent = `access_programs.cyber: "${confirmed.cyberAccessProgram}"`;
+      }
     }
   }
 
@@ -175,7 +228,6 @@
           delay = WRITE_INTERVAL_MS - (performance.now() - lastWriteSettled);
         }
 
-        // set() replaces all options. Read after waiting, not when the user clicks.
         const latest = await bridge.options.get();
         const attempted = { ...desired };
         needsSave = false;
@@ -186,13 +238,14 @@
             ...attempted,
           });
         } finally {
-          // Magpie limits server arrival times, not dispatch times.
           lastWriteSettled = performance.now();
         }
         const decoded = decodeOptions(saved);
         if (!isObject(saved)
           || typeof saved.enabled !== "boolean"
           || !Object.hasOwn(saved, "tier")
+          || typeof saved.cyberAccessEnabled !== "boolean"
+          || !Object.hasOwn(saved, "cyberAccessProgram")
           || decoded.invalid
           || !sameSettings(decoded.value, attempted)) {
           throw new Error("The bridge did not confirm the requested settings");
@@ -201,12 +254,10 @@
         confirmed = decoded.value;
         invalidOptions = false;
         savedOnce = true;
-        // Coalesce changes made during a write into the latest selection.
         needsSave = !sameSettings(desired, confirmed);
         render();
       }
     } catch {
-      // A rejected write may still have reached Magpie. Do not claim failure or success.
       saveError = true;
       needsSave = true;
     } finally {
@@ -218,9 +269,15 @@
   }
 
   controls.addEventListener("change", () => {
+    const selectedTier = tierInputs.find((input) => input.checked)?.value;
+    const selectedCyberAccessProgram = cyberAccessProgramInputs.find((input) => input.checked)?.value;
     desired = {
       enabled: enabledInput.checked,
-      tier: tierInputs.find((input) => input.checked)?.value === "ultrafast" ? "ultrafast" : "priority",
+      tier: VALID_TIERS.has(selectedTier) ? selectedTier : DEFAULTS.tier,
+      cyberAccessEnabled: cyberAccessEnabledInput.checked,
+      cyberAccessProgram: VALID_CYBER_ACCESS_PROGRAMS.has(selectedCyberAccessProgram)
+        ? selectedCyberAccessProgram
+        : DEFAULTS.cyberAccessProgram,
     };
     needsSave = true;
     saveError = false;
@@ -228,7 +285,6 @@
     void saveChanges();
   });
   retrySave.addEventListener("click", () => {
-    // The recovery button disappears during the retry. Keep keyboard focus visible.
     enabledInput.focus();
     void saveChanges();
   });
